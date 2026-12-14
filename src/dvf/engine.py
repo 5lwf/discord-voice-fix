@@ -1,29 +1,101 @@
-"""Locate / download the zapret engine and manage the Windows service.
+"""Locate / download the zapret engine and manage persistence.
 
-Service mutations (install/remove/start/stop) require admin and are invoked via
-the elevated worker (see elevate.py and __main__.py).
+winws2.exe is a normal console program, not a Windows service binary, so we do
+NOT register it as a service (the SCM would kill it for never reporting READY).
+Instead we run it the proven way — the exact process the manual launcher starts —
+under a hidden Scheduled Task as SYSTEM that fires at boot (and logon), so the
+Discord voice fix is always on with no window and nothing to keep open.
+
+These mutations require admin; the app elevates itself once (see elevate.py).
 """
 from __future__ import annotations
 
 import json
 import subprocess
 import tempfile
+import time
 import urllib.request
+import xml.sax.saxutils as _xml
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import SERVICE_NAME, SERVICE_DISPLAY, __app_name__
+from . import SERVICE_NAME, __app_name__
 from . import config as cfg
-from .strategies import build_service_binpath, list_strategies
+from .strategies import build_winws_arguments, list_strategies
 
 _NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW
+TASK_NAME = "DiscordVoiceFix"
 
 
-def _run(cmd, shell=False) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, shell=shell, capture_output=True, text=True,
-                          creationflags=_NO_WINDOW)
+def _run(cmd, shell=False, timeout=30) -> subprocess.CompletedProcess:
+    """Run a command, never blocking the caller forever.
+
+    stdin=DEVNULL is essential: in a PyInstaller --windowed (noconsole) app there
+    are no standard handles, and a child process that inherits an invalid stdin
+    handle fails or hangs. Redirecting all three streams keeps subprocess working
+    in the frozen GUI exactly as it does from a console."""
+    try:
+        return subprocess.run(cmd, shell=shell, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL,
+                              creationflags=_NO_WINDOW, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="timed out")
+
+
+def kill_stray_winws() -> None:
+    """Terminate any loose winws2.exe (e.g. left over from a manual run or a
+    previous strategy). Only one can own the WinDivert driver at a time, so a
+    stray one makes every new start conflict. MUST run elevated to be effective."""
+    _run(["taskkill", "/F", "/IM", "winws2.exe"], timeout=15)
+
+
+def _winws_running() -> bool:
+    q = _run(["tasklist", "/FI", "IMAGENAME eq winws2.exe", "/NH"], timeout=10)
+    return "winws2.exe" in q.stdout
+
+
+def _task_xml(engine_dir: Path, strategy: str) -> str:
+    """Scheduled-task definition: run winws2.exe (with the strategy's args) as
+    SYSTEM, hidden, at boot and at logon, never time-limited."""
+    winws = str(engine_dir / "bin" / "winws2.exe")
+    workdir = str(engine_dir / "bin")
+    args = build_winws_arguments(engine_dir, strategy)
+    cmd_x = _xml.escape(winws)
+    args_x = _xml.escape(args, {'"': "&quot;"})
+    work_x = _xml.escape(workdir)
+    desc_x = _xml.escape(f"{__app_name__} — keeps Discord voice working (zapret DPI bypass).")
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        f"  <RegistrationInfo><Description>{desc_x}</Description></RegistrationInfo>\n"
+        "  <Triggers>\n"
+        "    <BootTrigger><Enabled>true</Enabled></BootTrigger>\n"
+        "    <LogonTrigger><Enabled>true</Enabled></LogonTrigger>\n"
+        "  </Triggers>\n"
+        '  <Principals><Principal id="Author">\n'
+        "    <UserId>S-1-5-18</UserId>\n"
+        "    <RunLevel>HighestAvailable</RunLevel>\n"
+        "  </Principal></Principals>\n"
+        "  <Settings>\n"
+        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
+        "    <AllowHardTerminate>true</AllowHardTerminate>\n"
+        "    <StartWhenAvailable>true</StartWhenAvailable>\n"
+        "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n"
+        "    <Enabled>true</Enabled>\n"
+        "    <Hidden>true</Hidden>\n"
+        "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n"
+        "    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>\n"
+        "  </Settings>\n"
+        '  <Actions Context="Author">\n'
+        f"    <Exec><Command>{cmd_x}</Command><Arguments>{args_x}</Arguments>"
+        f"<WorkingDirectory>{work_x}</WorkingDirectory></Exec>\n"
+        "  </Actions>\n"
+        "</Task>\n"
+    )
 
 
 # ---------------------------------------------------------------- engine lookup
@@ -145,74 +217,102 @@ class ServiceStatus:
     strategy: str | None
 
 
+def _task_exists() -> bool:
+    q = _run(["schtasks", "/query", "/tn", TASK_NAME], timeout=10)
+    return q.returncode == 0
+
+
+def _cleanup_old_service() -> None:
+    """Remove the Windows service earlier versions of this app created, so a
+    machine that ran a previous build is left clean."""
+    _run(["sc", "stop", SERVICE_NAME], timeout=15)
+    _run(["sc", "delete", SERVICE_NAME], timeout=15)
+
+
 def service_status() -> ServiceStatus:
-    q = _run(["sc", "query", SERVICE_NAME])
-    if q.returncode != 0 or "1060" in (q.stdout + q.stderr):
-        return ServiceStatus(False, False, None)
-    installed = "SERVICE_NAME" in q.stdout or "STATE" in q.stdout
-    running = "RUNNING" in q.stdout
-    strategy = None
-    r = _run(["reg", "query",
-              rf"HKLM\System\CurrentControlSet\Services\{SERVICE_NAME}",
-              "/v", "zapret-discord-youtube"])
-    if r.returncode == 0:
-        for line in r.stdout.splitlines():
-            if "zapret-discord-youtube" in line:
-                parts = line.split("REG_SZ")
-                if len(parts) == 2:
-                    strategy = parts[1].strip()
+    """'installed' = a strategy was successfully applied (we record it only on
+    success and clear it on removal) or the task is visible; 'running' = winws2
+    is live. A non-admin app can't query a SYSTEM task (access denied), so the
+    saved strategy is what keeps the home screen correct after a reboot."""
+    strategy = cfg.load_config().get("active_strategy")
+    installed = bool(strategy) or _task_exists()
+    running = _winws_running()
     return ServiceStatus(installed, running, strategy)
 
 
-# --------------------------------------------------- service mutations (admin)
+# ----------------------------------------------------- task mutations (admin)
 def install_service(engine_dir: Path, strategy: str) -> dict:
-    """Create + start the service for `strategy`. MUST run elevated."""
+    """Install + start the hidden scheduled task for `strategy`, then confirm
+    winws2 is actually running. MUST run elevated. (Name kept for the GUI.)"""
     if not is_engine_dir(engine_dir):
-        return {"ok": False, "message": "Engine folder is missing or incomplete."}
-    strategies = list_strategies(engine_dir)
-    if strategy not in strategies:
-        return {"ok": False, "message": f"Strategy '{strategy}' not found in engine."}
+        return {"ok": False, "message": "Engine folder is missing or incomplete.",
+                "started": False}
+    if strategy not in list_strategies(engine_dir):
+        return {"ok": False, "message": f"Strategy '{strategy}' not found in engine.",
+                "started": False}
 
-    binpath = build_service_binpath(engine_dir, strategy)
+    try:
+        xml_text = _task_xml(engine_dir, strategy)
+    except Exception as e:
+        return {"ok": False, "message": f"Could not read strategy: {e}", "started": False}
 
-    _run(["sc", "stop", SERVICE_NAME])
-    _run(["sc", "delete", SERVICE_NAME])
+    # Clear previous task / stray winws / old-style service so only one winws runs.
+    _run(["schtasks", "/end", "/tn", TASK_NAME], timeout=15)
+    _run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], timeout=15)
+    kill_stray_winws()
+    _cleanup_old_service()
 
-    create = (f'sc create {SERVICE_NAME} binPath= "{binpath}" '
-              f'DisplayName= "{SERVICE_DISPLAY}" start= auto')
-    c = _run(create, shell=True)
+    xml_path = Path(tempfile.gettempdir()) / "dvf_task.xml"
+    xml_path.write_text(xml_text, encoding="utf-16")
+    c = _run(["schtasks", "/create", "/tn", TASK_NAME, "/xml", str(xml_path), "/f"],
+             timeout=20)
+    try:
+        xml_path.unlink()
+    except Exception:
+        pass
     if c.returncode != 0:
-        return {"ok": False, "message": f"sc create failed: {c.stdout} {c.stderr}".strip()}
+        return {"ok": False,
+                "message": f"Couldn't register task: {c.stdout} {c.stderr}".strip(),
+                "started": False}
 
-    _run(["sc", "description", SERVICE_NAME, "Discord Voice Fix (zapret DPI bypass)"])
-    _run(["reg", "add",
-          rf"HKLM\System\CurrentControlSet\Services\{SERVICE_NAME}",
-          "/v", "zapret-discord-youtube", "/t", "REG_SZ", "/d", strategy, "/f"])
-    s = _run(["sc", "start", SERVICE_NAME])
-    started = s.returncode == 0 or "RUNNING" in s.stdout or "START_PENDING" in s.stdout
-    msg = ("Installed and running. It now auto-starts with Windows — no window to keep open."
-           if started else
-           "Installed and set to auto-start, but it didn't start right now. "
-           "A reboot (or Start from the app) will bring it up.")
-    return {"ok": True, "message": msg, "strategy": strategy, "started": started}
+    # Fire it now and confirm winws2 actually comes up.
+    _run(["schtasks", "/run", "/tn", TASK_NAME], timeout=20)
+    started = False
+    for _ in range(10):
+        if _winws_running():
+            started = True
+            break
+        time.sleep(0.6)
+
+    if started:
+        cfg.save_config({**cfg.load_config(), "active_strategy": strategy})
+        msg = "Running, and set to start automatically with Windows."
+    else:
+        # This strategy didn't come up; leave nothing behind before the next try.
+        _run(["schtasks", "/end", "/tn", TASK_NAME], timeout=15)
+        _run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], timeout=15)
+        kill_stray_winws()
+        msg = "This strategy didn't start."
+    return {"ok": started, "message": msg, "strategy": strategy, "started": started}
 
 
 def remove_service() -> dict:
-    """Stop + delete the service. MUST run elevated."""
-    _run(["sc", "stop", SERVICE_NAME])
-    d = _run(["sc", "delete", SERVICE_NAME])
-    if d.returncode != 0 and "1060" not in (d.stdout + d.stderr):
-        return {"ok": False, "message": f"sc delete failed: {d.stdout} {d.stderr}".strip()}
-    return {"ok": True, "message": "Removed. Discord will go back to its normal (unfixed) networking."}
+    """Stop + delete the task and kill winws. MUST run elevated."""
+    _run(["schtasks", "/end", "/tn", TASK_NAME], timeout=15)
+    _run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], timeout=15)
+    kill_stray_winws()
+    _cleanup_old_service()
+    cfg.save_config({**cfg.load_config(), "active_strategy": None})
+    return {"ok": True, "message": "Removed. Discord is back to its normal networking."}
 
 
 def start_service() -> dict:
-    s = _run(["sc", "start", SERVICE_NAME])
-    ok = s.returncode == 0 or "RUNNING" in s.stdout or "START_PENDING" in s.stdout
+    s = _run(["schtasks", "/run", "/tn", TASK_NAME], timeout=20)
+    ok = s.returncode == 0
     return {"ok": ok, "message": "Started." if ok else f"Could not start: {s.stdout} {s.stderr}".strip()}
 
 
 def stop_service() -> dict:
-    s = _run(["sc", "stop", SERVICE_NAME])
-    ok = s.returncode == 0 or "STOPPED" in s.stdout or "STOP_PENDING" in s.stdout
-    return {"ok": ok, "message": "Stopped." if ok else f"Could not stop: {s.stdout} {s.stderr}".strip()}
+    _run(["schtasks", "/end", "/tn", TASK_NAME], timeout=15)
+    kill_stray_winws()
+    return {"ok": True, "message": "Stopped."}

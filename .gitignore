@@ -8,7 +8,7 @@ venv/
 # PyInstaller
 build/_work/
 build/*.spec.bak
-dist/
+dist*/
 *.manifest
 
 # App data / downloaded engine (never commit the engine binaries)

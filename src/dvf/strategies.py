@@ -13,24 +13,30 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-# Substitutions matching the engine's own installer, with the optional
-# Game-filter and YouTube-websocket features left OFF for a clean, deterministic
-# Discord-voice-focused service. Discord voice does not depend on either.
-_SUBST = {
-    "%BIN%": ".\\",
-    "%LISTS%": "..\\lists\\",
-    "%LUA%": "..\\lua\\",
-    "%GameFilter%": "",
-    "%GameFilterTCP%": "",
-    "%GameFilterUDP%": "",
-    "%YoutubeWSOptions%": "",
-    "%YoutubeWSProfile%": "",
-}
+# Substitutions matching the engine's own launcher. We expand %BIN%/%LISTS%/%LUA%
+# to ABSOLUTE paths (like the launcher's own cd+%VAR% expansion) so winws2 runs
+# correctly from any working directory — as a plain process under a scheduled
+# task, exactly how the manual launcher runs it. The optional Game-filter and
+# YouTube-websocket features are left OFF; Discord voice needs neither.
+def _subst_map(engine_dir: Path) -> dict[str, str]:
+    bin_ = str(engine_dir / "bin") + "\\"
+    lists_ = str(engine_dir / "lists") + "\\"
+    lua_ = str(engine_dir / "lua") + "\\"
+    return {
+        "%BIN%": bin_,
+        "%LISTS%": lists_,
+        "%LUA%": lua_,
+        "%GameFilter%": "",
+        "%GameFilterTCP%": "",
+        "%GameFilterUDP%": "",
+        "%YoutubeWSOptions%": "",
+        "%YoutubeWSProfile%": "",
+    }
 
 
 def natural_key(name: str):
-    return [int(t) if t.isdigit() else t.lower()
-            for t in re.split(r"(\d+)", name)]
+    # Zero-pad digit runs so plain text comparison gives ALT < ALT2 < ALT10.
+    return re.sub(r"\d+", lambda m: m.group().zfill(6), name.lower())
 
 
 def list_strategies(engine_dir: Path) -> list[str]:
@@ -68,9 +74,10 @@ def _clean_commas(args: str) -> str:
     return args
 
 
-def parse_winws_args(bat_path: Path) -> str:
-    """Extract the winws2.exe argument string from a strategy launcher,
-    with our substitutions applied. Mirrors the engine installer's parser."""
+def parse_winws_args(engine_dir: Path, strategy: str) -> str:
+    """Extract the winws2.exe argument string from a strategy launcher, with our
+    absolute-path substitutions applied. Mirrors the engine launcher's parser."""
+    bat_path = engine_dir / strategy
     text = bat_path.read_text("utf-8", errors="replace").splitlines()
     capturing = False
     pieces: list[str] = []
@@ -100,7 +107,7 @@ def parse_winws_args(bat_path: Path) -> str:
                 break
 
     args = " ".join(p.strip() for p in pieces if p.strip() != "")
-    for k, v in _SUBST.items():
+    for k, v in _subst_map(engine_dir).items():
         args = args.replace(k, v)
     args = _clean_commas(args)
     args = re.sub(r"\s{2,}", " ", args).strip()
@@ -108,10 +115,7 @@ def parse_winws_args(bat_path: Path) -> str:
     return args
 
 
-def build_service_binpath(engine_dir: Path, strategy: str) -> str:
-    """The full value for ``sc create ... binPath= "<here>"`` (inner quotes
-    escaped for sc), running winws2.exe with ``--chdir`` as the engine does."""
-    winws = engine_dir / "bin" / "winws2.exe"
-    args = parse_winws_args(engine_dir / strategy)
-    args_escaped = args.replace('"', '\\"')
-    return f'\\"{winws}\\" --chdir {args_escaped}'
+def build_winws_arguments(engine_dir: Path, strategy: str) -> str:
+    """The winws2.exe argument string (absolute paths) for a scheduled-task
+    <Arguments> element. winws2.exe itself is the <Command>."""
+    return parse_winws_args(engine_dir, strategy)

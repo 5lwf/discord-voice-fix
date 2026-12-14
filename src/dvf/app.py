@@ -6,6 +6,7 @@ elevate the whole app once so the auto-cycle never spams UAC prompts.
 """
 from __future__ import annotations
 
+import queue
 import sys
 import threading
 import webbrowser
@@ -58,6 +59,12 @@ class App(ctk.CTk):
         self._order: list[str] = []
         self._idx = 0
         self._engine = engine.find_engine()
+
+        # Worker threads must never touch Tk directly (it isn't thread-safe and
+        # raises "main thread is not in main loop"). They post callables here and
+        # the main thread runs them.
+        self._q: queue.Queue = queue.Queue()
+        self.after(50, self._drain)
 
         self.container = ctk.CTkFrame(self, fg_color="transparent")
         self.container.pack(fill="both", expand=True, padx=22, pady=20)
@@ -119,12 +126,42 @@ class App(ctk.CTk):
         def worker():
             try:
                 fn()
+            except Exception as e:
+                self.ui(lambda: self._fatal(f"Unexpected error:\n{type(e).__name__}: {e}"))
             finally:
                 self._busy = False
         threading.Thread(target=worker, daemon=True).start()
 
+    def _spawn(self, fn):
+        """Run an internal wizard step in the background WITHOUT the busy guard.
+        The wizard chains steps from inside other background steps; routing those
+        through run_bg() would hit the busy flag and silently never run (the
+        cause of the old endless "Applying fix…" freeze)."""
+        def worker():
+            try:
+                fn()
+            except Exception as e:
+                self.ui(lambda: self._fatal(f"Unexpected error:\n{type(e).__name__}: {e}"))
+        threading.Thread(target=worker, daemon=True).start()
+
     def ui(self, fn):
-        self.after(0, fn)
+        """Schedule `fn` on the main (Tk) thread. Safe to call from any thread."""
+        self._q.put(fn)
+
+    def _drain(self):
+        try:
+            while True:
+                fn = self._q.get_nowait()
+                try:
+                    fn()
+                except Exception as e:
+                    self._fatal(f"Unexpected error:\n{type(e).__name__}: {e}")
+        except queue.Empty:
+            pass
+        try:
+            self.after(50, self._drain)
+        except Exception:
+            pass  # window is closing
 
     def _status(self):
         return engine.service_status()
@@ -311,7 +348,7 @@ class App(ctk.CTk):
                 self.ui(lambda: self._advance_or_finish())
                 return
             self.ui(lambda: self.show_ask(label))
-        self.run_bg(task)
+        self._spawn(task)
 
     def on_yes(self):
         self.show_success()
