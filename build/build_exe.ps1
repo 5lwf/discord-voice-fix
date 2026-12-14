@@ -15,8 +15,10 @@ if (Test-Path $full) { $py = $full }
     --name DiscordVoiceFix `
     --icon assets/app.ico `
     --add-data "assets/app.ico;assets" `
+    --add-data "assets/app.png;assets" `
     --paths src `
     --collect-submodules dvf `
+    --collect-data customtkinter `
     --workpath build/_work `
     --specpath build `
     run.py

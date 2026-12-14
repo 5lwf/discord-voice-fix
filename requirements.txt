@@ -1,3 +1,7 @@
-# Runtime: standard library only (tkinter ships with Python on Windows).
-# Build-time only:
+# Runtime
+customtkinter>=5.2
+Pillow>=10.0
+# (tkinter ships with Python on Windows)
+
+# Build-time only
 pyinstaller>=6.0

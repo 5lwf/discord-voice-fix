@@ -1,21 +1,35 @@
-"""Tkinter GUI for Discord Voice Fix."""
+"""Modern, guided GUI for Discord Voice Fix (CustomTkinter).
+
+Flow: one button applies the fix, then asks "is voice working?". If not, it
+automatically tries the next strategy and asks again — no manual picking. We
+elevate the whole app once so the auto-cycle never spams UAC prompts.
+"""
 from __future__ import annotations
 
 import sys
 import threading
-import tkinter as tk
+import webbrowser
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+
+import customtkinter as ctk
+from PIL import Image
 
 from . import __app_name__, __version__
 from . import detect, engine, elevate
 from .strategies import list_strategies, default_strategy
 
-SUPPORT = "Support:  DM @kk5a   ·   discord.gg/dhabi"
+GITHUB_URL = "https://github.com/5lwf/discord-voice-fix"
+DISCORD_URL = "https://discord.gg/dhabi"
+
+BLUE = "#2b5ce6"
+BLUE_HOVER = "#1d4ed8"
+GREEN = "#22c55e"
+GREY = "#6b7280"
+AMBER = "#f59e0b"
+RED = "#ef4444"
 
 
 def asset_path(name: str) -> Path:
-    """Locate a bundled asset in dev and in the PyInstaller onefile bundle."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
     for cand in (base / "assets" / name, base / name,
                  Path(__file__).resolve().parents[2] / "assets" / name):
@@ -24,251 +38,313 @@ def asset_path(name: str) -> Path:
     return base / "assets" / name
 
 
-class App:
-    def __init__(self, root: tk.Tk):
-        self.root = root
-        self.engine_dir: Path | None = None
-        root.title(f"{__app_name__}  v{__version__}")
-        root.geometry("640x560")
-        root.minsize(560, 500)
+class App(ctk.CTk):
+    def __init__(self, intent: str | None = None):
+        super().__init__()
+        self.title(f"{__app_name__}")
+        self.geometry("440x600")
+        self.resizable(False, False)
+        self.configure(fg_color="#15171e")
 
+        try:
+            ico = asset_path("app.ico")
+            if ico.exists():
+                self.after(250, lambda: self.iconbitmap(str(ico)))
+        except Exception:
+            pass
+
+        self._logo_img = None
         self._busy = False
-        self._build()
-        self.refresh()
+        self._order: list[str] = []
+        self._idx = 0
+        self._engine = engine.find_engine()
 
-    # ---------------------------------------------------------------- layout
-    def _build(self):
-        pad = {"padx": 12, "pady": 6}
-        header = ttk.Frame(self.root)
-        header.pack(fill="x", **pad)
-        ttk.Label(header, text=__app_name__, font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        ttk.Label(header, text="Fixes Discord voice when your network blocks it "
-                               "(UAE / Etisalat / du). Background service — works on the "
-                               "new Discord (phoenix) and normal Discord.",
-                  wraplength=600, foreground="#555").pack(anchor="w")
+        self.container = ctk.CTkFrame(self, fg_color="transparent")
+        self.container.pack(fill="both", expand=True, padx=22, pady=20)
 
-        # Detected clients
-        box1 = ttk.LabelFrame(self.root, text="Detected Discord")
-        box1.pack(fill="x", **pad)
-        self.clients_lbl = ttk.Label(box1, text="…", justify="left", wraplength=600)
-        self.clients_lbl.pack(anchor="w", padx=10, pady=8)
+        self._build_chrome()
+        self.show_home()
 
-        # Engine
-        box2 = ttk.LabelFrame(self.root, text="Engine (network fix)")
-        box2.pack(fill="x", **pad)
-        self.engine_lbl = ttk.Label(box2, text="…", justify="left", wraplength=600)
-        self.engine_lbl.pack(anchor="w", padx=10, pady=(8, 4))
-        erow = ttk.Frame(box2)
-        erow.pack(fill="x", padx=10, pady=(0, 8))
-        self.btn_download = ttk.Button(erow, text="Download engine", command=self.on_download)
-        self.btn_download.pack(side="left")
-        self.btn_browse = ttk.Button(erow, text="Use existing folder…", command=self.on_browse)
-        self.btn_browse.pack(side="left", padx=6)
+        if intent == "fix" and elevate.is_admin():
+            self.after(400, self.start_wizard)
+        elif intent == "remove" and elevate.is_admin():
+            self.after(400, self._do_remove)
 
-        # Status + strategy
-        box3 = ttk.LabelFrame(self.root, text="Fix status")
-        box3.pack(fill="x", **pad)
-        self.status_lbl = ttk.Label(box3, text="…", justify="left", wraplength=600)
-        self.status_lbl.pack(anchor="w", padx=10, pady=(8, 4))
+    # ---------------------------------------------------------------- chrome
+    def _build_chrome(self):
+        head = ctk.CTkFrame(self.container, fg_color="transparent")
+        head.pack(fill="x")
+        try:
+            img = Image.open(asset_path("app.png"))
+            self._logo_img = ctk.CTkImage(light_image=img, dark_image=img, size=(44, 44))
+            ctk.CTkLabel(head, image=self._logo_img, text="").pack(side="left")
+        except Exception:
+            pass
+        tw = ctk.CTkFrame(head, fg_color="transparent")
+        tw.pack(side="left", padx=12)
+        ctk.CTkLabel(tw, text="Discord Voice Fix",
+                     font=ctk.CTkFont(size=20, weight="bold")).pack(anchor="w")
+        ctk.CTkLabel(tw, text="UAE Discord voice fix — new & normal Discord",
+                     font=ctk.CTkFont(size=12), text_color=GREY).pack(anchor="w")
 
-        srow = ttk.Frame(box3)
-        srow.pack(fill="x", padx=10, pady=4)
-        ttk.Label(srow, text="Strategy:").pack(side="left")
-        self.strategy_var = tk.StringVar()
-        self.strategy_cb = ttk.Combobox(srow, textvariable=self.strategy_var,
-                                        state="readonly", width=34)
-        self.strategy_cb.pack(side="left", padx=6)
-        ttk.Label(srow, text="(try 'general' first; if voice still lags, pick an ALT and re-apply)",
-                  foreground="#777").pack(side="left")
+        # content area that screens render into
+        self.body = ctk.CTkFrame(self.container, fg_color="#1b1e27", corner_radius=16)
+        self.body.pack(fill="both", expand=True, pady=(18, 14))
 
-        brow = ttk.Frame(box3)
-        brow.pack(fill="x", padx=10, pady=(6, 10))
-        self.btn_install = ttk.Button(brow, text="Apply & auto-start", command=self.on_install)
-        self.btn_install.pack(side="left")
-        self.btn_remove = ttk.Button(brow, text="Remove", command=self.on_remove)
-        self.btn_remove.pack(side="left", padx=6)
-        self.btn_start = ttk.Button(brow, text="Start", command=self.on_start)
-        self.btn_start.pack(side="left")
-        self.btn_stop = ttk.Button(brow, text="Stop", command=self.on_stop)
-        self.btn_stop.pack(side="left", padx=6)
-        self.btn_refresh = ttk.Button(brow, text="Refresh", command=self.refresh)
-        self.btn_refresh.pack(side="right")
+        foot = ctk.CTkFrame(self.container, fg_color="transparent")
+        foot.pack(fill="x")
+        self._link(foot, "GitHub", GITHUB_URL).pack(side="left")
+        ctk.CTkLabel(foot, text="Support:", text_color=GREY,
+                     font=ctk.CTkFont(size=12)).pack(side="left", padx=(14, 4))
+        ctk.CTkLabel(foot, text="@kk5a", text_color="#9aa4b2",
+                     font=ctk.CTkFont(size=12, weight="bold")).pack(side="left")
+        self._link(foot, "discord.gg/dhabi", DISCORD_URL).pack(side="left", padx=(8, 0))
 
-        # Log
-        box4 = ttk.LabelFrame(self.root, text="Activity")
-        box4.pack(fill="both", expand=True, **pad)
-        self.log = tk.Text(box4, height=7, wrap="word", state="disabled",
-                           font=("Consolas", 9))
-        self.log.pack(fill="both", expand=True, padx=8, pady=8)
+    def _link(self, master, text, url):
+        lbl = ctk.CTkLabel(master, text=text, text_color=BLUE,
+                           font=ctk.CTkFont(size=12, weight="bold"), cursor="hand2")
+        lbl.bind("<Button-1>", lambda e: webbrowser.open(url))
+        return lbl
 
-        self.prog = ttk.Progressbar(self.root, mode="determinate")
+    def _clear_body(self):
+        for w in self.body.winfo_children():
+            w.destroy()
 
-        footer = ttk.Frame(self.root)
-        footer.pack(fill="x", padx=12, pady=(0, 8))
-        ttk.Label(footer, text=SUPPORT, foreground="#2b5ce6",
-                  font=("Segoe UI", 9, "bold")).pack(side="left")
-
-    # --------------------------------------------------------------- helpers
-    def say(self, text: str):
-        self.log.configure(state="normal")
-        self.log.insert("end", text + "\n")
-        self.log.see("end")
-        self.log.configure(state="disabled")
-
-    def set_busy(self, busy: bool):
-        self._busy = busy
-        state = "disabled" if busy else "normal"
-        for b in (self.btn_download, self.btn_browse, self.btn_install,
-                  self.btn_remove, self.btn_start, self.btn_stop, self.btn_refresh):
-            b.configure(state=state)
-        if not busy:
-            self._sync_button_availability()
-
-    def _sync_button_availability(self):
-        has_engine = self.engine_dir is not None
-        self.btn_install.configure(state="normal" if has_engine else "disabled")
-        self.strategy_cb.configure(state="readonly" if has_engine else "disabled")
-
+    # ----------------------------------------------------------------- utils
     def run_bg(self, fn):
         if self._busy:
             return
-        self.set_busy(True)
+        self._busy = True
 
         def worker():
             try:
                 fn()
             finally:
-                self.root.after(0, lambda: self.set_busy(False))
+                self._busy = False
         threading.Thread(target=worker, daemon=True).start()
 
-    # ---------------------------------------------------------------- refresh
-    def refresh(self):
-        # Clients
+    def ui(self, fn):
+        self.after(0, fn)
+
+    def _status(self):
+        return engine.service_status()
+
+    # ---------------------------------------------------------------- screens
+    def show_home(self):
+        self._clear_body()
+        st = self._status()
+        self._engine = engine.find_engine()
+
+        pad = ctk.CTkFrame(self.body, fg_color="transparent")
+        pad.pack(expand=True, fill="both", padx=24, pady=24)
+
+        # status pill
+        pill = ctk.CTkFrame(pad, fg_color="#232733", corner_radius=12)
+        pill.pack(fill="x", pady=(4, 18))
+        if st.installed and st.running:
+            dot, txt, col = "●", "Voice fix is ON — starts with Windows", GREEN
+        elif st.installed:
+            dot, txt, col = "●", "Installed but stopped", AMBER
+        else:
+            dot, txt, col = "●", "Not set up yet", GREY
+        row = ctk.CTkFrame(pill, fg_color="transparent")
+        row.pack(padx=14, pady=12)
+        ctk.CTkLabel(row, text=dot, text_color=col,
+                     font=ctk.CTkFont(size=18)).pack(side="left")
+        ctk.CTkLabel(row, text=txt, font=ctk.CTkFont(size=13, weight="bold")).pack(side="left", padx=8)
+
         installs = detect.detect_installs()
-        if not installs:
-            self.clients_lbl.configure(
-                text="No Discord install found in %LOCALAPPDATA%. The fix will still work "
-                     "if Discord is installed elsewhere.")
+        if installs:
+            names = ", ".join(d.label.replace("Discord", "").strip(" ()") or "Stable"
+                              for d in installs)
+            ctk.CTkLabel(pad, text=f"Detected: {names}", text_color=GREY,
+                         font=ctk.CTkFont(size=12)).pack(pady=(0, 14))
+
+        if st.installed and st.running:
+            ctk.CTkLabel(pad, text="You're all set. Voice should be smooth in calls.",
+                         text_color="#cfd6e4", font=ctk.CTkFont(size=13),
+                         wraplength=320).pack(pady=(4, 16))
+            self._big_button(pad, "Re‑run the fix", self.on_fix)
+            self._ghost_button(pad, "Turn it off", self.on_remove).pack(pady=(10, 0))
         else:
-            lines = []
-            for d in installs:
-                tag = {"phoenix": "new client", "legacy": "older client"}.get(d.layout, "?")
-                ver = f" {d.version}" if d.version else ""
-                lines.append(f"✓ {d.label}{ver}  [{tag}] — covered")
-            self.clients_lbl.configure(text="\n".join(lines))
+            ctk.CTkLabel(pad,
+                         text="One click sets it up and tests it. If a call still lags, "
+                              "it automatically tries the next fix until voice is smooth.",
+                         text_color="#cfd6e4", font=ctk.CTkFont(size=13),
+                         wraplength=330, justify="center").pack(pady=(4, 20))
+            self._big_button(pad, "Fix my Discord voice", self.on_fix)
 
-        # Engine
-        self.engine_dir = engine.find_engine()
-        if self.engine_dir:
-            self.engine_lbl.configure(text=f"Found: {self.engine_dir}")
-            strategies = list_strategies(self.engine_dir)
-            self.strategy_cb.configure(values=strategies)
-            if strategies and self.strategy_var.get() not in strategies:
-                self.strategy_var.set(default_strategy(self.engine_dir) or strategies[0])
-        else:
-            self.engine_lbl.configure(
-                text="Not installed yet. Click “Download engine” (official zapret, ~2 MB) "
-                     "or point to an existing zapret folder.")
-            self.strategy_cb.configure(values=[])
+    def show_working(self, text: str):
+        self._clear_body()
+        pad = ctk.CTkFrame(self.body, fg_color="transparent")
+        pad.pack(expand=True, fill="both", padx=24, pady=24)
+        ctk.CTkLabel(pad, text="Working…", font=ctk.CTkFont(size=18, weight="bold")).pack(pady=(40, 6))
+        self._work_lbl = ctk.CTkLabel(pad, text=text, text_color="#cfd6e4",
+                                      font=ctk.CTkFont(size=13), wraplength=330)
+        self._work_lbl.pack(pady=(0, 20))
+        bar = ctk.CTkProgressBar(pad, mode="indeterminate", progress_color=BLUE, width=280)
+        bar.pack(pady=6)
+        bar.start()
 
-        # Service
-        st = engine.service_status()
-        if not st.installed:
-            self.status_lbl.configure(text="● Not applied. Discord uses its normal networking.")
-        elif st.running:
-            self.status_lbl.configure(
-                text=f"● ACTIVE and auto-starting with Windows."
-                     + (f"  Strategy: {st.strategy}" if st.strategy else ""))
-        else:
-            self.status_lbl.configure(
-                text="● Installed (auto-start) but currently stopped."
-                     + (f"  Strategy: {st.strategy}" if st.strategy else ""))
-        self._sync_button_availability()
+    def set_working(self, text: str):
+        try:
+            self._work_lbl.configure(text=text)
+        except Exception:
+            pass
 
-    # ----------------------------------------------------------------- engine
-    def on_download(self):
-        self.prog.pack(fill="x", padx=12, pady=(0, 8))
-        self.prog.configure(mode="indeterminate")
-        self.prog.start(12)
+    def show_ask(self, strategy_label: str):
+        self._clear_body()
+        pad = ctk.CTkFrame(self.body, fg_color="transparent")
+        pad.pack(expand=True, fill="both", padx=24, pady=24)
+        ctk.CTkLabel(pad, text="Fix applied ✓",
+                     font=ctk.CTkFont(size=18, weight="bold")).pack(pady=(30, 8))
+        ctk.CTkLabel(pad,
+                     text="Open Discord and join any voice call for a few seconds.\n\n"
+                          "Is your voice working clearly now?",
+                     text_color="#cfd6e4", font=ctk.CTkFont(size=14),
+                     wraplength=330, justify="center").pack(pady=(0, 24))
 
-        def task():
-            def progress(frac, text):
-                def upd():
-                    self.say(text)
-                    if frac is None:
-                        if self.prog["mode"] != "indeterminate":
-                            self.prog.configure(mode="indeterminate"); self.prog.start(12)
-                    else:
-                        self.prog.stop(); self.prog.configure(mode="determinate", value=frac * 100)
-                self.root.after(0, upd)
-            try:
-                self.say("Downloading engine from the official repository…")
-                engine.download_engine(progress)
-                self.root.after(0, lambda: self.say("Engine installed."))
-            except Exception as e:
-                self.root.after(0, lambda: self.say(f"Download failed: {e}"))
-            finally:
-                self.root.after(0, lambda: (self.prog.stop(), self.prog.pack_forget(), self.refresh()))
-        self.run_bg(task)
+        self._big_button(pad, "✓  Yes, it works!", self.on_yes, color=GREEN, hover="#16a34a")
+        self._ghost_button(pad, "✗  Still bad — try another fix", self.on_no).pack(pady=(12, 6))
+        ctk.CTkLabel(pad, text=f"Attempt {self._idx + 1} of {len(self._order)} · {strategy_label}",
+                     text_color=GREY, font=ctk.CTkFont(size=11)).pack(pady=(10, 0))
 
-    def on_browse(self):
-        folder = filedialog.askdirectory(title="Select your zapret engine folder")
-        if not folder:
+    def show_success(self):
+        self._clear_body()
+        pad = ctk.CTkFrame(self.body, fg_color="transparent")
+        pad.pack(expand=True, fill="both", padx=24, pady=24)
+        ctk.CTkLabel(pad, text="🎉", font=ctk.CTkFont(size=40)).pack(pady=(36, 4))
+        ctk.CTkLabel(pad, text="All done!",
+                     font=ctk.CTkFont(size=20, weight="bold")).pack()
+        ctk.CTkLabel(pad,
+                     text="The fix is active and auto‑starts with Windows, so your voice "
+                          "just works every time you open Discord. Nothing to keep open.",
+                     text_color="#cfd6e4", font=ctk.CTkFont(size=13),
+                     wraplength=330, justify="center").pack(pady=(10, 22))
+        self._big_button(pad, "Done", lambda: self.show_home())
+
+    def show_exhausted(self):
+        self._clear_body()
+        pad = ctk.CTkFrame(self.body, fg_color="transparent")
+        pad.pack(expand=True, fill="both", padx=24, pady=24)
+        ctk.CTkLabel(pad, text="Hmm, that's a tough network",
+                     font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(34, 8))
+        ctk.CTkLabel(pad,
+                     text="We tried every built‑in fix. Your network may need a manual "
+                          "tweak — reach out and we'll sort it:",
+                     text_color="#cfd6e4", font=ctk.CTkFont(size=13),
+                     wraplength=330, justify="center").pack(pady=(0, 16))
+        ctk.CTkLabel(pad, text="DM @kk5a", font=ctk.CTkFont(size=14, weight="bold")).pack()
+        self._link(pad, "discord.gg/dhabi", DISCORD_URL).pack(pady=(4, 20))
+        self._ghost_button(pad, "Start over", lambda: self.show_home()).pack()
+
+    # ---------------------------------------------------------------- buttons
+    def _big_button(self, master, text, cmd, color=BLUE, hover=BLUE_HOVER):
+        b = ctk.CTkButton(master, text=text, command=cmd, height=48, corner_radius=12,
+                          fg_color=color, hover_color=hover,
+                          font=ctk.CTkFont(size=15, weight="bold"))
+        b.pack(fill="x")
+        return b
+
+    def _ghost_button(self, master, text, cmd):
+        return ctk.CTkButton(master, text=text, command=cmd, height=40, corner_radius=12,
+                             fg_color="transparent", hover_color="#232733",
+                             border_width=1, border_color="#3a3f4b", text_color="#cfd6e4",
+                             font=ctk.CTkFont(size=13))
+
+    # ----------------------------------------------------------------- actions
+    def on_fix(self):
+        if not elevate.is_admin():
+            if elevate.relaunch_as_admin(["--fix"]):
+                self.after(150, self.destroy)
             return
-        p = Path(folder)
-        if engine.is_engine_dir(p):
-            engine.set_engine(p)
-            self.say(f"Using engine: {p}")
-            self.refresh()
-        else:
-            messagebox.showerror(__app_name__,
-                                 "That folder doesn't look like a zapret engine "
-                                 "(missing bin\\winws2.exe or general*.bat).")
-
-    # ---------------------------------------------------------------- actions
-    def _admin(self, action: str, extra: list[str], note: str):
-        def task():
-            self.say(note)
-            res = elevate.run_elevated(action, extra)
-            self.root.after(0, lambda: self.say(("✓ " if res.get("ok") else "✗ ") + res.get("message", "")))
-            self.root.after(0, self.refresh)
-        self.run_bg(task)
-
-    def on_install(self):
-        if not self.engine_dir:
-            return
-        strat = self.strategy_var.get() or default_strategy(self.engine_dir)
-        if not strat:
-            messagebox.showerror(__app_name__, "No strategy available.")
-            return
-        self._admin("install",
-                    ["--engine", str(self.engine_dir), "--strategy", strat],
-                    f"Applying strategy '{strat}' and setting it to auto-start (admin prompt)…")
+        self.start_wizard()
 
     def on_remove(self):
-        if not messagebox.askyesno(__app_name__, "Remove the voice fix service?"):
+        if not elevate.is_admin():
+            if elevate.relaunch_as_admin(["--remove"]):
+                self.after(150, self.destroy)
             return
-        self._admin("remove", [], "Removing the service (admin prompt)…")
+        self._do_remove()
 
-    def on_start(self):
-        self._admin("start", [], "Starting the service (admin prompt)…")
+    def _do_remove(self):
+        self.show_working("Turning the fix off…")
+        def task():
+            engine.remove_service()
+            self.ui(self.show_home)
+        self.run_bg(task)
 
-    def on_stop(self):
-        self._admin("stop", [], "Stopping the service (admin prompt)…")
+    def start_wizard(self):
+        self.show_working("Setting things up…")
+
+        def task():
+            # 1) ensure engine
+            self._engine = engine.find_engine()
+            if self._engine is None:
+                self.ui(lambda: self.set_working("Downloading the fix engine (~2 MB)…"))
+                try:
+                    self._engine = engine.download_engine(
+                        lambda frac, text: self.ui(lambda: self.set_working(text)))
+                except Exception as e:
+                    self.ui(lambda: self._fatal(f"Couldn't download the engine:\n{e}"))
+                    return
+            # 2) ordered strategies: general first, then the rest
+            strategies = list_strategies(self._engine)
+            default = default_strategy(self._engine)
+            self._order = ([default] + [s for s in strategies if s != default]) if default else strategies
+            if not self._order:
+                self.ui(lambda: self._fatal("No fix strategies found in the engine."))
+                return
+            self._idx = 0
+            self._apply_current()
+        self.run_bg(task)
+
+    def _apply_current(self):
+        strat = self._order[self._idx]
+        label = self._pretty(strat)
+        self.ui(lambda: self.show_working(f"Applying fix: {label}…"))
+
+        def task():
+            res = engine.install_service(self._engine, strat)
+            if not res.get("ok"):
+                # move on to next strategy automatically on failure
+                self.ui(lambda: self._advance_or_finish())
+                return
+            self.ui(lambda: self.show_ask(label))
+        self.run_bg(task)
+
+    def on_yes(self):
+        self.show_success()
+
+    def on_no(self):
+        self._advance_or_finish()
+
+    def _advance_or_finish(self):
+        self._idx += 1
+        if self._idx >= len(self._order):
+            self.show_exhausted()
+        else:
+            self._apply_current()
+
+    def _fatal(self, msg: str):
+        self._clear_body()
+        pad = ctk.CTkFrame(self.body, fg_color="transparent")
+        pad.pack(expand=True, fill="both", padx=24, pady=24)
+        ctk.CTkLabel(pad, text="Something went wrong",
+                     font=ctk.CTkFont(size=16, weight="bold")).pack(pady=(40, 8))
+        ctk.CTkLabel(pad, text=msg, text_color="#cfd6e4", font=ctk.CTkFont(size=13),
+                     wraplength=330, justify="center").pack(pady=(0, 20))
+        self._ghost_button(pad, "Back", lambda: self.show_home()).pack()
+
+    @staticmethod
+    def _pretty(strat: str) -> str:
+        name = strat.replace("general", "").replace(".bat", "").strip(" ()")
+        return name if name else "Standard"
 
 
-def run_gui() -> int:
-    root = tk.Tk()
-    try:
-        ttk.Style().theme_use("vista")
-    except Exception:
-        pass
-    try:
-        ico = asset_path("app.ico")
-        if ico.exists():
-            root.iconbitmap(default=str(ico))
-    except Exception:
-        pass
-    App(root)
-    root.mainloop()
+def run_gui(intent: str | None = None) -> int:
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("blue")
+    app = App(intent=intent)
+    app.mainloop()
     return 0
