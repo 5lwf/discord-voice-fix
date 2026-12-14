@@ -9,13 +9,17 @@ Stable, PTB and Canary. No VPN needed.
 
 1. Download **`DiscordVoiceFix.exe`** from the
    [Releases](https://github.com/5lwf/discord-voice-fix/releases) page.
-2. Run it → **Download engine** → **Apply & auto-start** (approve the Windows
-   prompt).
-3. Open Discord and join a call. Still laggy? Pick an **ALT** strategy and hit
-   Apply again.
+2. Run it → **Fix my Discord voice** (approve the Windows prompt).
+3. Join a Discord call when it asks. Voice good? Press **Yes**. Still bad? Press
+   **Still bad** and it tries the next fix automatically.
 
-It installs as a background service, so it just works every time you open
-Discord — nothing to keep open. To turn it off: open the app → **Remove**.
+It runs in the background and starts with Windows, so it just works every time
+you open Discord — nothing to keep open. To turn it off: open the app → **Turn it off**.
+
+> **"Windows protected your PC"?** The app isn't code-signed yet — click
+> **More info → Run anyway**.
+> **Antivirus deleted something?** Some antivirus flags the zapret network
+> driver. Allow it in Windows Security → Protection history, then press Fix again.
 
 ## Support
 
@@ -25,15 +29,15 @@ DM **@kk5a** · **discord.gg/dhabi**
 
 <sub>Runs the open-source [zapret](https://github.com/Flowseal/zapret-discord-youtube)
 engine at the network layer — it doesn't inject into or modify Discord. Windows
-only; admin is needed to install the service. GPL‑3.0 — see
+only; admin is needed to install it. GPL‑3.0 — see
 [LICENSE](LICENSE) / [CREDITS.md](CREDITS.md). Not affiliated with Discord.</sub>
 
 <details>
 <summary>Build from source</summary>
 
 ```powershell
+pip install -r requirements.txt
 python run.py            # run the app
-pip install pyinstaller
 ./build/build_exe.ps1    # -> dist/DiscordVoiceFix.exe
 ```
 </details>

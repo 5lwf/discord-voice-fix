@@ -342,6 +342,13 @@ class App(ctk.CTk):
         self.ui(lambda: self.show_working(f"Applying fix: {label}…"))
 
         def task():
+            if not engine.is_engine_dir(self._engine):
+                # Files vanished after download: almost always antivirus.
+                self.ui(lambda: self._fatal(
+                    "Your antivirus removed part of the fix (winws2 / WinDivert).\n\n"
+                    "Open Windows Security → Protection history, allow it, "
+                    "then press Fix again."))
+                return
             res = engine.install_service(self._engine, strat)
             if not res.get("ok"):
                 # move on to next strategy automatically on failure
