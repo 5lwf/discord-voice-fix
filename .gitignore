@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller
+build/_work/
+build/*.spec.bak
+dist/
+*.manifest
+
+# App data / downloaded engine (never commit the engine binaries)
+engine/
+*.log
+
+# OS
+Thumbs.db
+desktop.ini
+
+# PyInstaller generated spec
+build/*.spec
