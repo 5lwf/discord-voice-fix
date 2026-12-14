@@ -1,9 +1,9 @@
 # Discord Voice Fix
 
-Fixes **Discord voice** when your network blocks or throttles it — built for the
-**UAE** (Etisalat / du), where calls lag, sound robotic, or get stuck on
-"connecting". Works on the **new Discord (phoenix)** and **normal Discord** —
-Stable, PTB and Canary. No VPN needed.
+One-click **Discord voice fix** for the **UAE** (Etisalat / du) — fixes voice
+lag, robotic audio and calls stuck on **"RTC Connecting"**. Works on the **new
+Discord (phoenix)** and **normal Discord** — Stable, PTB and Canary. No VPN
+needed. A free alternative to Drover.
 
 ## Use it
 
