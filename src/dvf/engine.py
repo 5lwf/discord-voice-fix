@@ -51,6 +51,33 @@ def kill_stray_winws() -> None:
     _run(["taskkill", "/F", "/IM", "winws2.exe"], timeout=15)
 
 
+# Files the engine's launchers create on every run (service.bat load_user_lists).
+# Every strategy passes them to winws2, which exits if one is missing — and a
+# fresh download doesn't ship them. Contents match what the batch `echo` writes.
+_USER_LISTS = {
+    "ipset-exclude-user.txt": "203.0.113.113/32\r\n",
+    "list-general-user.txt": "# Never leave this file empty\r\ndomain.example.abc\r\n",
+    "list-exclude-user.txt": "domain.example.abc\r\n",
+}
+
+
+def prepare_engine(engine_dir: Path) -> None:
+    """Do the setup the engine's own launcher does before starting winws2:
+    create the user list files (load_user_lists) and turn on TCP timestamps
+    (tcp_enable), which some strategies rely on. MUST run elevated (netsh)."""
+    lists = engine_dir / "lists"
+    lists.mkdir(exist_ok=True)
+    for name, text in _USER_LISTS.items():
+        p = lists / name
+        if not p.exists():
+            p.write_bytes(text.encode("ascii"))
+    q = _run(["netsh", "interface", "tcp", "show", "global"], timeout=10)
+    ts = [l for l in q.stdout.splitlines() if "timestamps" in l.lower()]
+    if not any("enabled" in l.lower() for l in ts):
+        _run(["netsh", "interface", "tcp", "set", "global", "timestamps=enabled"],
+             timeout=15)
+
+
 def _winws_running() -> bool:
     q = _run(["tasklist", "/FI", "IMAGENAME eq winws2.exe", "/NH"], timeout=10)
     return "winws2.exe" in q.stdout
@@ -252,9 +279,10 @@ def install_service(engine_dir: Path, strategy: str) -> dict:
                 "started": False}
 
     try:
+        prepare_engine(engine_dir)
         xml_text = _task_xml(engine_dir, strategy)
     except Exception as e:
-        return {"ok": False, "message": f"Could not read strategy: {e}", "started": False}
+        return {"ok": False, "message": f"Could not prepare strategy: {e}", "started": False}
 
     # Clear previous task / stray winws / old-style service so only one winws runs.
     _run(["schtasks", "/end", "/tn", TASK_NAME], timeout=15)
@@ -283,6 +311,14 @@ def install_service(engine_dir: Path, strategy: str) -> dict:
             started = True
             break
         time.sleep(0.6)
+    # It has to STAY up: with a bad argument or a missing file winws2 starts and
+    # then exits within a second or two, which a single check would miss.
+    if started:
+        for _ in range(4):
+            time.sleep(1.0)
+            if not _winws_running():
+                started = False
+                break
 
     if started:
         cfg.save_config({**cfg.load_config(), "active_strategy": strategy})
