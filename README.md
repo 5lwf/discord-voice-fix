@@ -7,6 +7,8 @@ needed. A free alternative to Drover.
 
 ## Use it
 
+![How to use Discord Voice Fix](assets/how-to.png)
+
 1. Download **`DiscordVoiceFix.exe`** from the
    [Releases](https://github.com/5lwf/discord-voice-fix/releases) page.
 2. Run it → **Fix my Discord voice** (approve the Windows prompt).

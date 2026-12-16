@@ -181,9 +181,9 @@ class App(ctk.CTk):
         if st.installed and st.running:
             dot, txt, col = "●", "Voice fix is ON — starts with Windows", GREEN
         elif st.installed:
-            dot, txt, col = "●", "Installed but stopped", AMBER
+            dot, txt, col = "●", "Voice fix is installed but not running", AMBER
         else:
-            dot, txt, col = "●", "Not set up yet", GREY
+            dot, txt, col = "●", "Voice fix is OFF", GREY
         row = ctk.CTkFrame(pill, fg_color="transparent")
         row.pack(padx=14, pady=12)
         ctk.CTkLabel(row, text=dot, text_color=col,
@@ -194,7 +194,7 @@ class App(ctk.CTk):
         if installs:
             names = ", ".join(d.label.replace("Discord", "").strip(" ()") or "Stable"
                               for d in installs)
-            ctk.CTkLabel(pad, text=f"Detected: {names}", text_color=GREY,
+            ctk.CTkLabel(pad, text=f"Discord found on this PC: {names}", text_color=GREY,
                          font=ctk.CTkFont(size=12)).pack(pady=(0, 14))
 
         if st.installed and st.running:
@@ -205,8 +205,9 @@ class App(ctk.CTk):
             self._ghost_button(pad, "Turn it off", self.on_remove).pack(pady=(10, 0))
         else:
             ctk.CTkLabel(pad,
-                         text="One click sets it up and tests it. If a call still lags, "
-                              "it automatically tries the next fix until voice is smooth.",
+                         text="Click the button below to turn it on. It sets everything up, "
+                              "then asks you to check a Discord call. If voice still lags, "
+                              "it tries the next fix by itself.",
                          text_color="#cfd6e4", font=ctk.CTkFont(size=13),
                          wraplength=330, justify="center").pack(pady=(4, 20))
             self._big_button(pad, "Fix my Discord voice", self.on_fix)
