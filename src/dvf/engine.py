@@ -59,6 +59,37 @@ def kill_stray_winws() -> None:
     time.sleep(0.5)
 
 
+_probes_left = 2   # capture winws2's own error for the first couple of failures
+
+
+def _probe_winws_error(engine_dir: Path, strategy: str) -> str:
+    """When a strategy won't stay running under the task we can't see why
+    (it runs hidden as SYSTEM). Start winws2 directly for a few seconds and
+    return its last output lines, so the log says what actually went wrong."""
+    global _probes_left
+    if _probes_left <= 0:
+        return ""
+    _probes_left -= 1
+    winws = engine_dir / "bin" / "winws2.exe"
+    try:
+        cmd = f'"{winws}" {build_winws_arguments(engine_dir, strategy)}'
+        p = subprocess.Popen(cmd, cwd=str(engine_dir / "bin"), stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             creationflags=_NO_WINDOW)
+        try:
+            out, _ = p.communicate(timeout=4)
+            note = f"exit code {p.returncode}"
+        except subprocess.TimeoutExpired:
+            p.kill()
+            out, _ = p.communicate(timeout=5)
+            note = "ran fine when started directly (task problem?)"
+        kill_stray_winws()
+        lines = [l.strip() for l in out.decode("utf-8", "replace").splitlines() if l.strip()]
+        return f"{note}: " + " | ".join(lines[-3:])
+    except Exception as e:
+        return f"probe failed: {e!r}"
+
+
 def log_event(text: str) -> None:
     """Append a line to log.txt in the app folder, so a failed run can be
     sent to support instead of guessed at. Never raises."""
@@ -354,8 +385,9 @@ def install_service(engine_dir: Path, strategy: str) -> dict:
         _run(["schtasks", "/end", "/tn", TASK_NAME], timeout=15)
         _run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], timeout=15)
         kill_stray_winws()
+        why = _probe_winws_error(engine_dir, strategy)
         msg = "This strategy didn't start."
-        log_event(f"did NOT stay running: {strategy}")
+        log_event(f"did NOT stay running: {strategy}" + (f" -> {why}" if why else ""))
     return {"ok": started, "message": msg, "strategy": strategy, "started": started}
 
 

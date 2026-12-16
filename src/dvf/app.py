@@ -6,6 +6,7 @@ elevate the whole app once so the auto-cycle never spams UAC prompts.
 """
 from __future__ import annotations
 
+import platform
 import queue
 import subprocess
 import sys
@@ -59,6 +60,7 @@ class App(ctk.CTk):
         self._busy = False
         self._order: list[str] = []
         self._idx = 0
+        self._start_fails = 0
         self._engine = engine.find_engine()
 
         # Worker threads must never touch Tk directly (it isn't thread-safe and
@@ -283,6 +285,22 @@ class App(ctk.CTk):
         self._ghost_button(pad, "Show log file", self._show_log).pack(pady=(0, 8))
         self._ghost_button(pad, "Start over", lambda: self.show_home()).pack()
 
+    def show_cant_start(self):
+        self._clear_body()
+        pad = ctk.CTkFrame(self.body, fg_color="transparent")
+        pad.pack(expand=True, fill="both", padx=24, pady=24)
+        ctk.CTkLabel(pad, text="The fix couldn't start on this PC",
+                     font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(34, 8))
+        ctk.CTkLabel(pad,
+                     text="Something on this PC stopped it from running, usually antivirus "
+                          "or another VPN / DPI tool. Send us your log file and we'll sort it:",
+                     text_color="#cfd6e4", font=ctk.CTkFont(size=13),
+                     wraplength=330, justify="center").pack(pady=(0, 16))
+        ctk.CTkLabel(pad, text="DM @kk5a", font=ctk.CTkFont(size=14, weight="bold")).pack()
+        self._link(pad, "discord.gg/dhabi", DISCORD_URL).pack(pady=(4, 16))
+        self._ghost_button(pad, "Show log file", self._show_log).pack(pady=(0, 8))
+        self._ghost_button(pad, "Start over", lambda: self.show_home()).pack()
+
     def _show_log(self):
         log = config.app_data_dir() / "log.txt"
         try:
@@ -351,6 +369,13 @@ class App(ctk.CTk):
                 self.ui(lambda: self._fatal("No fix strategies found in the engine."))
                 return
             self._idx = 0
+            self._start_fails = 0
+            bin_ = self._engine / "bin"
+            engine.log_event(
+                f"app {__version__} | Windows {platform.version()} | engine {self._engine} | "
+                f"winws2.exe={(bin_ / 'winws2.exe').exists()} "
+                f"WinDivert64.sys={(bin_ / 'WinDivert64.sys').exists()} | "
+                f"{len(self._order)} strategies")
             self._apply_current()
         self.run_bg(task)
 
@@ -368,7 +393,16 @@ class App(ctk.CTk):
                     "then press Fix again."))
                 return
             res = engine.install_service(self._engine, strat)
-            if not res.get("ok"):
+            if res.get("ok"):
+                self._start_fails = 0
+            else:
+                self._start_fails += 1
+                if self._start_fails >= 3:
+                    # Three in a row that won't even run: that's this PC
+                    # (antivirus, another DPI/VPN tool), not the network.
+                    engine.log_event("3 strategies in a row would not start -> PC problem screen")
+                    self.ui(self.show_cant_start)
+                    return
                 # move on to next strategy automatically on failure
                 self.ui(lambda: self._advance_or_finish())
                 return
