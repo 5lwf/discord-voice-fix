@@ -11,6 +11,7 @@ These mutations require admin; the app elevates itself once (see elevate.py).
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -129,6 +130,45 @@ def prepare_engine(engine_dir: Path) -> None:
     if not any("enabled" in l.lower() for l in ts):
         _run(["netsh", "interface", "tcp", "set", "global", "timestamps=enabled"],
              timeout=15)
+
+
+# Set when something on this PC (not the network) stops winws2 from running,
+# so the app can tell the user what it is instead of a generic message.
+pc_problem = ""
+
+
+def _service_state(name: str):
+    """State number of a Windows service (4 = running), or None if the service
+    doesn't exist. Reads the number, so it works on any Windows language."""
+    q = _run(["sc", "query", name], timeout=10)
+    m = re.search(r":\s+(\d)\s+[A-Z_]+", q.stdout)
+    return int(m.group(1)) if m else None
+
+
+def ensure_bfe() -> bool:
+    """WinDivert needs Windows' Base Filtering Engine (BFE). "Lite" / debloated
+    Windows builds often turn it off, and then every strategy dies with
+    "error opening filter: no more endpoints available from the endpoint
+    mapper". Turn it back on if needed. MUST run elevated."""
+    global pc_problem
+    state = _service_state("BFE")
+    if state == 4:
+        return True
+    if state is None:
+        log_event("Base Filtering Engine (BFE) service is missing from this Windows")
+        pc_problem = "bfe_missing"
+        return False
+    log_event(f"Base Filtering Engine (BFE) not running (state {state}) -> turning it on")
+    _run(["sc", "config", "BFE", "start=", "auto"], timeout=15)
+    _run(["sc", "start", "BFE"], timeout=20)
+    for _ in range(20):
+        if _service_state("BFE") == 4:
+            log_event("BFE is running now")
+            return True
+        time.sleep(0.5)
+    log_event("could not start BFE")
+    pc_problem = "bfe_off"
+    return False
 
 
 def _winws_running() -> bool:
@@ -324,6 +364,7 @@ def service_status() -> ServiceStatus:
 def install_service(engine_dir: Path, strategy: str) -> dict:
     """Install + start the hidden scheduled task for `strategy`, then confirm
     winws2 is actually running. MUST run elevated. (Name kept for the GUI.)"""
+    global pc_problem
     if not is_engine_dir(engine_dir):
         return {"ok": False, "message": "Engine folder is missing or incomplete.",
                 "started": False}
@@ -333,6 +374,7 @@ def install_service(engine_dir: Path, strategy: str) -> dict:
 
     try:
         prepare_engine(engine_dir)
+        ensure_bfe()
         xml_text = _task_xml(engine_dir, strategy)
     except Exception as e:
         log_event(f"setup failed for {strategy}: {e!r}")
@@ -388,6 +430,8 @@ def install_service(engine_dir: Path, strategy: str) -> dict:
         why = _probe_winws_error(engine_dir, strategy)
         msg = "This strategy didn't start."
         log_event(f"did NOT stay running: {strategy}" + (f" -> {why}" if why else ""))
+        if "endpoint mapper" in why:
+            pc_problem = pc_problem or "bfe_off"
     return {"ok": started, "message": msg, "strategy": strategy, "started": started}
 
 

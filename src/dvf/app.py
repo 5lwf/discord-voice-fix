@@ -292,14 +292,22 @@ class App(ctk.CTk):
         ctk.CTkLabel(pad, text="The fix couldn't start on this PC",
                      font=ctk.CTkFont(size=17, weight="bold")).pack(pady=(34, 8))
         ctk.CTkLabel(pad,
-                     text="Something on this PC stopped it from running, usually antivirus "
-                          "or another VPN / DPI tool. Send us your log file and we'll sort it:",
+                     text=self._cant_start_text(),
                      text_color="#cfd6e4", font=ctk.CTkFont(size=13),
                      wraplength=330, justify="center").pack(pady=(0, 16))
         ctk.CTkLabel(pad, text="DM @kk5a", font=ctk.CTkFont(size=14, weight="bold")).pack()
         self._link(pad, "discord.gg/dhabi", DISCORD_URL).pack(pady=(4, 16))
         self._ghost_button(pad, "Show log file", self._show_log).pack(pady=(0, 8))
         self._ghost_button(pad, "Start over", lambda: self.show_home()).pack()
+
+    @staticmethod
+    def _cant_start_text() -> str:
+        if engine.pc_problem in ("bfe_off", "bfe_missing"):
+            return ("Windows' \u201cBase Filtering Engine\u201d service is turned off or removed "
+                    "on this PC (common on \u201clite\u201d / tweaked Windows). The fix needs it. "
+                    "Send us your log file and we'll help:")
+        return ("Something on this PC stopped it from running, usually antivirus "
+                "or another VPN / DPI tool. Send us your log file and we'll sort it:")
 
     def _show_log(self):
         log = config.app_data_dir() / "log.txt"
