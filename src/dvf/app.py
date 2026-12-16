@@ -7,6 +7,7 @@ elevate the whole app once so the auto-cycle never spams UAC prompts.
 from __future__ import annotations
 
 import queue
+import subprocess
 import sys
 import threading
 import webbrowser
@@ -16,7 +17,7 @@ import customtkinter as ctk
 from PIL import Image
 
 from . import __app_name__, __version__
-from . import detect, engine, elevate
+from . import config, detect, engine, elevate
 from .strategies import list_strategies, default_strategy
 
 GITHUB_URL = "https://github.com/5lwf/discord-voice-fix"
@@ -237,7 +238,9 @@ class App(ctk.CTk):
         ctk.CTkLabel(pad, text="Fix applied ✓",
                      font=ctk.CTkFont(size=18, weight="bold")).pack(pady=(30, 8))
         ctk.CTkLabel(pad,
-                     text="Open Discord and join any voice call for a few seconds.\n\n"
+                     text="In Discord, leave the voice call and join it again "
+                          "(a stuck call won't switch to the fix on its own). "
+                          "Give it about 10 seconds.\n\n"
                           "Is your voice working clearly now?",
                      text_color="#cfd6e4", font=ctk.CTkFont(size=14),
                      wraplength=330, justify="center").pack(pady=(0, 24))
@@ -273,8 +276,22 @@ class App(ctk.CTk):
                      text_color="#cfd6e4", font=ctk.CTkFont(size=13),
                      wraplength=330, justify="center").pack(pady=(0, 16))
         ctk.CTkLabel(pad, text="DM @kk5a", font=ctk.CTkFont(size=14, weight="bold")).pack()
-        self._link(pad, "discord.gg/dhabi", DISCORD_URL).pack(pady=(4, 20))
+        self._link(pad, "discord.gg/dhabi", DISCORD_URL).pack(pady=(4, 8))
+        ctk.CTkLabel(pad, text="Send us your log file so we can see what happened.",
+                     text_color=GREY, font=ctk.CTkFont(size=12),
+                     wraplength=330, justify="center").pack(pady=(0, 10))
+        self._ghost_button(pad, "Show log file", self._show_log).pack(pady=(0, 8))
         self._ghost_button(pad, "Start over", lambda: self.show_home()).pack()
+
+    def _show_log(self):
+        log = config.app_data_dir() / "log.txt"
+        try:
+            if log.exists():
+                subprocess.Popen(["explorer", "/select,", str(log)])
+            else:
+                subprocess.Popen(["explorer", str(log.parent)])
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- buttons
     def _big_button(self, master, text, cmd, color=BLUE, hover=BLUE_HOVER):
@@ -358,15 +375,24 @@ class App(ctk.CTk):
             self.ui(lambda: self.show_ask(label))
         self._spawn(task)
 
+    def _current_label(self) -> str:
+        try:
+            return self._order[self._idx]
+        except Exception:
+            return "?"
+
     def on_yes(self):
+        engine.log_event(f"user: voice WORKS with {self._current_label()}")
         self.show_success()
 
     def on_no(self):
+        engine.log_event(f"user: still bad with {self._current_label()}")
         self._advance_or_finish()
 
     def _advance_or_finish(self):
         self._idx += 1
         if self._idx >= len(self._order):
+            engine.log_event(f"tried all {len(self._order)} strategies -> showing support screen")
             self.show_exhausted()
         else:
             self._apply_current()

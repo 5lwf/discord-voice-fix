@@ -49,6 +49,28 @@ def kill_stray_winws() -> None:
     previous strategy). Only one can own the WinDivert driver at a time, so a
     stray one makes every new start conflict. MUST run elevated to be effective."""
     _run(["taskkill", "/F", "/IM", "winws2.exe"], timeout=15)
+    # taskkill returns before the process (and its WinDivert handle) is fully
+    # gone; starting the next strategy too early can make it fail to open the
+    # driver. Wait until it has actually exited.
+    for _ in range(20):
+        if not _winws_running():
+            break
+        time.sleep(0.25)
+    time.sleep(0.5)
+
+
+def log_event(text: str) -> None:
+    """Append a line to log.txt in the app folder, so a failed run can be
+    sent to support instead of guessed at. Never raises."""
+    try:
+        path = cfg.app_data_dir() / "log.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists() and path.stat().st_size > 200_000:
+            path.write_text("", encoding="utf-8")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
+    except Exception:
+        pass
 
 
 # Files the engine's launchers create on every run (service.bat load_user_lists).
@@ -282,7 +304,9 @@ def install_service(engine_dir: Path, strategy: str) -> dict:
         prepare_engine(engine_dir)
         xml_text = _task_xml(engine_dir, strategy)
     except Exception as e:
+        log_event(f"setup failed for {strategy}: {e!r}")
         return {"ok": False, "message": f"Could not prepare strategy: {e}", "started": False}
+    log_event(f"trying: {strategy}")
 
     # Clear previous task / stray winws / old-style service so only one winws runs.
     _run(["schtasks", "/end", "/tn", TASK_NAME], timeout=15)
@@ -299,6 +323,7 @@ def install_service(engine_dir: Path, strategy: str) -> dict:
     except Exception:
         pass
     if c.returncode != 0:
+        log_event(f"task register failed for {strategy}: {(c.stdout + c.stderr).strip()}")
         return {"ok": False,
                 "message": f"Couldn't register task: {c.stdout} {c.stderr}".strip(),
                 "started": False}
@@ -323,12 +348,14 @@ def install_service(engine_dir: Path, strategy: str) -> dict:
     if started:
         cfg.save_config({**cfg.load_config(), "active_strategy": strategy})
         msg = "Running, and set to start automatically with Windows."
+        log_event(f"started OK: {strategy}")
     else:
         # This strategy didn't come up; leave nothing behind before the next try.
         _run(["schtasks", "/end", "/tn", TASK_NAME], timeout=15)
         _run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"], timeout=15)
         kill_stray_winws()
         msg = "This strategy didn't start."
+        log_event(f"did NOT stay running: {strategy}")
     return {"ok": started, "message": msg, "strategy": strategy, "started": started}
 
 
